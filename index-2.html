@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Словокарты</title>
+<meta name="claude:search" content="Приложение с карточками для заучивания слов на русском языке. Можно добавлять слова, картинки и видео, повторять переворотом карточки или печатать слово с подсветкой неверных букв. Трудные слова возвращаются снова. Тренажёр правописания, flashcards.">
+<style>
+:root{--bg:#eef1f8;--card:#fff;--ink:#1c2340;--mut:#626a86;--line:#c9cfe2;--acc:#3346d3;--on:#fff;--bad:#c81e3a;--good:#137a4b;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141829;--card:#1e243b;--ink:#eef0fa;--mut:#a3abca;--line:#3a4263;--acc:#96a3ff;--on:#141829;--bad:#ff6b81;--good:#56d49a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#141829;--card:#1e243b;--ink:#eef0fa;--mut:#a3abca;--line:#3a4263;--acc:#96a3ff;--on:#141829;--bad:#ff6b81;--good:#56d49a;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:36rem;margin:auto;padding:16px}
+h1{font-size:1.7rem;margin:4px 0 12px}h2{font-size:1.1rem;margin:20px 0 8px}
+button,input,textarea,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+button{cursor:pointer}.pri{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:600}
+input,textarea{width:100%;margin-bottom:8px}label{display:block;color:var(--mut);font-size:.9rem}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.row>*{flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-top:6px solid var(--acc);border-radius:6px;padding:20px;text-align:center;overflow-wrap:anywhere}
+.card img,.card video{max-width:100%;max-height:40vh;border-radius:6px}
+.big{font-size:1.6rem;font-weight:600}.mut{color:var(--mut)}.good{color:var(--good)}.bad{color:var(--bad)}
+#letters{min-height:3.2rem;font:600 2rem/1.5 ui-monospace,monospace;white-space:pre-wrap;margin:10px 0}
+#letters .bad{background:color-mix(in srgb,var(--bad) 18%,transparent);text-decoration:underline}
+#letters .space{display:inline-block;min-width:.7em}
+li{display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0}li span{flex:1;overflow-wrap:anywhere}ul{list-style:none;padding:0}
+</style></head><body><main id="app"></main>
+<script>
+const app=document.getElementById('app'),$=id=>document.getElementById(id);
+let db=null,cards=[],queue=[],mode='flip',editId=null,urls=[],errs=0,total=0,done=0;
+const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const norm=s=>s.toLowerCase().replace(/ё/g,'е').replace(/[’`]/g,"'");
+function open(){return new Promise(r=>{try{const q=indexedDB.open('slovokarty',1);q.onupgradeneeded=()=>q.result.createObjectStore('c',{keyPath:'id'});q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch(e){r(null)}})}
+function write(fn){return new Promise(r=>{if(!db)return r(false);try{const t=db.transaction('c','readwrite');fn(t.objectStore('c'));t.oncomplete=()=>r(true);t.onerror=t.onabort=()=>r(false)}catch(e){r(false)}})}
+async function save(c){if(!await write(s=>s.put(c)))alertMsg('Не удалось сохранить на устройстве. Карточка пропадёт после закрытия.')}
+function alertMsg(t){const p=document.createElement('p');p.className='bad';p.textContent=t;app.prepend(p)}
+function media(c){let h='';for(const [k,tag] of [['img','img'],['vid','video']])if(c[k]){const u=URL.createObjectURL(c[k]);urls.push(u);h+=tag=='img'?`<img src="${u}" alt="Картинка к карточке">`:`<video src="${u}" controls playsinline></video>`;h+='<br>'}return h}
+function clean(){urls.forEach(URL.revokeObjectURL);urls=[]}
+
+function home(){
+ clean();editId=null;
+ const known=cards.filter(c=>c.st=='known').length,left=cards.length-known;
+ app.innerHTML=`<h1>Словокарты</h1>
+ <p>Всего: ${cards.length}. <span class="good">Изучено: ${known}.</span> <span class="bad">Не изучено: ${left}.</span></p>
+ <label><input type="checkbox" id="only" style="width:auto"> Только неизученные</label>
+ <div class="row"><button class="pri" id="flip">Просто карточки</button><button class="pri" id="type">Писать слово</button></div>
+ <button id="add" style="width:100%">Добавить карточку</button>
+ <h2>Мои карточки</h2><ul>${cards.map(c=>`<li><span><b>${esc(c.word)}</b> <span class="mut">${esc(c.hint)}</span><br><small class="${c.st=='known'?'good':'mut'}">${c.st=='known'?'изучено':'не изучено'}, ошибок: ${c.miss||0}</small></span><button data-e="${c.id}">Изменить</button><button data-d="${c.id}">Удалить</button></li>`).join('')||'<li>Пока пусто. Добавьте первую карточку.</li>'}</ul>
+ <h2>Добавить списком</h2><textarea id="bulk" rows="4" placeholder="apple - яблоко&#10;house - дом"></textarea><button id="bulkBtn">Добавить список</button>`;
+ $('flip').onclick=()=>start('flip');$('type').onclick=()=>start('type');$('add').onclick=()=>form();
+ app.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>form(cards.find(c=>c.id==b.dataset.e)));
+ app.querySelectorAll('[data-d]').forEach(b=>b.onclick=async()=>{if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Точно удалить?';return}cards=cards.filter(c=>c.id!=b.dataset.d);await write(s=>s.delete(b.dataset.d));home()});
+ $('bulkBtn').onclick=async()=>{for(const l of $('bulk').value.split('\n')){const m=l.match(/^(.+?)\s*(?:\s-\s|—|=|\t)\s*(.+)$/);if(m){const c={id:crypto.randomUUID?crypto.randomUUID():Date.now()+''+Math.random(),word:m[1].trim(),hint:m[2].trim(),st:'new',miss:0};cards.push(c);await save(c)}}home()};
+}
+
+function form(c){
+ clean();editId=c?c.id:null;
+ app.innerHTML=`<h1>${c?'Изменить карточку':'Новая карточка'}</h1>
+ <label>Слово, которое нужно выучить<input id="w" value="${esc(c&&c.word)}" autocapitalize="off"></label>
+ <label>Перевод или подсказка<input id="h" value="${esc(c&&c.hint)}"></label>
+ <label>Картинка${c&&c.img?' (уже есть, новая заменит)':''}<input type="file" id="i" accept="image/*"></label>
+ <label>Видео${c&&c.vid?' (уже есть, новое заменит)':''}<input type="file" id="v" accept="video/*"></label>
+ ${c&&(c.img||c.vid)?'<label><input type="checkbox" id="rm" style="width:auto"> Убрать старые картинку и видео</label>':''}
+ <p class="bad" id="msg"></p><div class="row"><button class="pri" id="ok">Сохранить карточку</button><button id="back">Назад</button></div>`;
+ $('back').onclick=home;
+ $('ok').onclick=async()=>{const word=$('w').value.trim(),hint=$('h').value.trim(),img=$('i').files[0],vid=$('v').files[0],rm=$('rm')&&$('rm').checked;
+  const n={...(c||{id:Date.now()+''+Math.random().toString(36).slice(2),st:'new',miss:0}),word,hint};
+  if(rm){delete n.img;delete n.vid}if(img)n.img=img;if(vid)n.vid=vid;
+  if(!word||!(hint||n.img||n.vid)){$('msg').textContent='Нужно слово и хотя бы одно: подсказка, картинка или видео.';return}
+  $('ok').disabled=true;const i=cards.findIndex(x=>x.id==editId);i<0?cards.push(n):cards[i]=n;await save(n);
+  if(db)home();else{home();alertMsg('Хранилище недоступно: карточки пропадут после закрытия.')}};
+}
+
+function start(m){
+ mode=m;queue=cards.filter(c=>!$('only').checked||c.st!='known').sort(()=>Math.random()-.5);
+ if(!queue.length){alertMsg('Нет карточек для повторения.');return}
+ total=queue.length;done=0;show();
+}
+function head(){return `<div class="row"><button id="back" style="flex:0">Выйти</button><p class="mut">Выучено за занятие: ${done} из ${total}</p></div>`}
+function next(mistakes){
+ const c=queue.shift();
+ if(mistakes){c.st='learn';c.miss=(c.miss||0)+mistakes;queue.splice(mistakes>=3?5:3,0,c)}else{c.st='known';done++}
+ save(c);show();
+}
+function show(){
+ clean();errs=0;const c=queue[0];
+ if(!c){app.innerHTML=`<div class="card"><p class="big">Все карточки пройдены</p><p>Слов в занятии: ${total}</p><button class="pri" id="back">На главную</button></div>`;$('back').onclick=home;return}
+ mode=='flip'?flip(c):typing(c);$('back').onclick=home;
+}
+function flip(c){
+ app.innerHTML=head()+`<div class="card">${media(c)}<p class="big">${esc(c.hint)}</p><p class="big good" id="ans" hidden>${esc(c.word)}</p></div>
+ <div class="row" id="a"><button class="pri" id="turn">Перевернуть</button></div>`;
+ $('turn').onclick=()=>{$('ans').hidden=false;$('a').innerHTML='<button id="no">Не помню</button><button class="pri" id="yes">Знаю</button>';$('no').onclick=()=>next(1);$('yes').onclick=()=>next(0)};
+}
+function typing(c){
+ const target=norm(c.word);let prev='',finished=false;
+ app.innerHTML=head()+`<div class="card">${media(c)}<p class="big">${esc(c.hint)||'Напишите слово'}</p><div id="letters" aria-live="polite"></div>
+ <input id="in" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Ваш ответ" placeholder="Пишите здесь">
+ <p id="info" class="mut">Ошибок: 0</p></div><div class="row"><button id="give">Не помню слово</button></div>`;
+ const inp=$('in');inp.focus();
+ function finish(n,text){finished=true;inp.readOnly=true;$('info').textContent=text;
+  $('give').parentNode.innerHTML='<button class="pri" id="go">Дальше</button><button id="say" style="flex:0">Произнести</button>';
+  $('go').onclick=()=>next(n);$('go').focus();
+  $('say').onclick=()=>{try{const u=new SpeechSynthesisUtterance(c.word);u.lang=/[а-яё]/i.test(c.word)?'ru-RU':'en-US';speechSynthesis.speak(u)}catch(e){}}}
+ inp.oninput=()=>{if(finished)return;const v=norm(inp.value);
+  // считаем только новые неверные буквы
+  let a=0,b=0;while(a<prev.length&&a<v.length&&prev[a]==v[a])a++;
+  while(b<prev.length-a&&b<v.length-a&&prev[prev.length-1-b]==v[v.length-1-b])b++;
+  for(let i=a;i<v.length-b;i++)if(v[i]!==target[i])errs++;
+  prev=v;
+  $('letters').innerHTML=[...inp.value].map((ch,i)=>`<span class="${norm(ch)===target[i]?'good':'bad'}${ch==' '?' space':''}">${esc(ch)}</span>`).join('');
+  $('info').textContent='Ошибок: '+errs;
+  if(v===target)finish(errs,errs?`Правильно! Ошибок: ${errs}. Слово вернётся через ${errs>=3?'5 карточек':'3 карточки'}.`:'Отлично, без ошибок!');
+ };
+ inp.onkeydown=e=>{if(e.key=='Enter'&&finished){e.preventDefault();next(errs)}};
+ $('give').onclick=()=>{errs=Math.max(errs,3);inp.value=c.word;$('letters').textContent=c.word;finish(errs,'Запомните это слово. Оно вернётся через 5 карточек.')};
+}
+(async()=>{db=await open();if(db)await new Promise(r=>{try{const q=db.transaction('c').objectStore('c').getAll();q.onsuccess=()=>{cards=q.result;r()};q.onerror=r}catch(e){r()}});home();if(!db)alertMsg('Хранилище недоступно: карточки пропадут после закрытия.')})();
+</script></body></html>
